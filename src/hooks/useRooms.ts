@@ -10,7 +10,7 @@ export function useJoinRoom() {
 }
 
 export function useConfirmRoomAudio() {
-  return useMutation({ mutationFn: confirmRoomAudio })
+  return useMutation({ mutationFn: ({ id, consentConfirmed }: { id: string; consentConfirmed: true }) => confirmRoomAudio(id, consentConfirmed) })
 }
 
 export function useStartRoom() {

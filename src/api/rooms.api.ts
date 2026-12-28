@@ -1,8 +1,16 @@
 import { api } from './client'
-import type { Room, RoomStatus } from './types'
+import type { Room, RoomOptions, RoomStatus } from './types'
 
-export async function createRoom(): Promise<{ id: string }> {
-  const response = await api.post<{ id: string }>('/rooms')
+export async function getRoomOptions(): Promise<RoomOptions> {
+  const [pairs, specialties] = await Promise.all([
+    api.get<{ pairs: RoomOptions['pairs'] }>('/pairs/mine'),
+    api.get<{ specialties: RoomOptions['specialties'] }>('/pairs/specialties'),
+  ])
+  return { pairs: pairs.data.pairs, specialties: specialties.data.specialties }
+}
+
+export async function createRoom(input: { pairId: string; specialty: string; topic: string }): Promise<{ id: string }> {
+  const response = await api.post<{ id: string }>('/rooms', input)
   return response.data
 }
 
@@ -16,13 +24,13 @@ export async function getRoom(id: string): Promise<Room> {
   return response.data
 }
 
-export async function confirmRoomAudio(id: string): Promise<{ id: string; status: RoomStatus; confirmed: number }> {
-  const response = await api.post<{ id: string; status: RoomStatus; confirmed: number }>(`/rooms/${encodeURIComponent(id)}/confirm-audio`)
+export async function confirmRoomAudio(id: string, consentConfirmed: true): Promise<{ id: string; status: RoomStatus; confirmed: number }> {
+  const response = await api.post<{ id: string; status: RoomStatus; confirmed: number }>(`/rooms/${encodeURIComponent(id)}/confirm-audio`, { consentConfirmed })
   return response.data
 }
 
-export async function startRoom(id: string): Promise<{ id: string; status: RoomStatus; startedAt: string; maxSec: number }> {
-  const response = await api.post<{ id: string; status: RoomStatus; startedAt: string; maxSec: number }>(`/rooms/${encodeURIComponent(id)}/start`)
+export async function startRoom(id: string): Promise<{ id: string; status: RoomStatus; startedAt: string; pairId?: string; recordingId?: string }> {
+  const response = await api.post<{ id: string; status: RoomStatus; startedAt: string; pairId?: string; recordingId?: string }>(`/rooms/${encodeURIComponent(id)}/start`)
   return response.data
 }
 

@@ -1,8 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { approveRecording, getAdminRecordings, getAdminUsers, rejectRecording } from '../api/admin.api'
+import { approveRecording, createAdminUser, getAdminRecordings, getAdminUsers, markAdminRecordingFormUploaded, rejectRecording, resetAdminUserPassword, updateAdminUser } from '../api/admin.api'
 
 export function useAdminUsers(page: number, search: string) {
   return useQuery({ queryKey: ['admin', 'users', page, search], queryFn: () => getAdminUsers({ page, search }) })
+}
+
+export function useCreateAdminUser() {
+  const queryClient = useQueryClient()
+  return useMutation({ mutationFn: createAdminUser, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'users'] }) })
+}
+
+export function useUpdateAdminUser() {
+  const queryClient = useQueryClient()
+  return useMutation({ mutationFn: ({ id, name, email }: { id: string; name: string; email: string }) => updateAdminUser(id, { name, email }), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'users'] }) })
+}
+
+export function useResetAdminUserPassword() {
+  return useMutation({ mutationFn: ({ id, password }: { id: string; password: string }) => resetAdminUserPassword(id, password) })
+}
+
+export function useMarkAdminRecordingFormUploaded() {
+  const queryClient = useQueryClient()
+  return useMutation({ mutationFn: markAdminRecordingFormUploaded, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'recordings'] }) })
 }
 
 export function useAdminRecordings(page: number, status: string, search: string) {

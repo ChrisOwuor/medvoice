@@ -11,6 +11,7 @@ export default function AdminLayout() {
       <nav aria-label="Admin navigation">
         <NavLink to="/admin/recordings">▤ <span>Recordings</span></NavLink>
         <NavLink to="/admin/users">◉ <span>Users</span></NavLink>
+        <NavLink to="/admin/pairs">♧ <span>Pairs & specialties</span></NavLink>
         <NavLink to="/admin/withdrawals">＄ <span>Withdrawals</span></NavLink>
       </nav>
       <div className="sidebar-bottom">

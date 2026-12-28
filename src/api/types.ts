@@ -1,7 +1,7 @@
 export type UserRole = 'user' | 'admin'
 export type RoomStatus = 'waiting' | 'joined' | 'audio_check' | 'recording' | 'processing' | 'submitted' | 'failed'
 export type RecordingReviewStatus = 'pending_review' | 'approved' | 'rejected'
-export type TransactionType = 'earning_pending' | 'earning_released' | 'earning_reversed'
+export type TransactionType = 'earning_pending' | 'earning_released' | 'earning_reversed' | 'pair_default'
 export type WithdrawalStatus = 'pending_review' | 'approved' | 'rejected' | 'paid'
 
 export interface User {
@@ -14,14 +14,22 @@ export interface User {
   createdAt: string
 }
 export interface RoomMember { id: string; name: string; confirmed: boolean }
+export interface PairOption { pairId: string }
+export interface SpecialtyOption { id: string; name: string; examples: string[] }
+export interface RoomOptions { pairs: PairOption[]; specialties: SpecialtyOption[] }
 export interface RoomRecording { id: string; earningCents: number }
 export interface Room {
-  id: string; creatorId: string; status: RoomStatus; startedAt?: string; endedAt?: string
-  serverNow: string; maxSec: number; members: RoomMember[]; recording?: RoomRecording
+  id: string; creatorId: string; pairId: string; recordingId?: string; specialty: string; topic: string; status: RoomStatus; startedAt?: string; endedAt?: string
+  serverNow: string; members: RoomMember[]; recording?: RoomRecording
 }
 export interface Recording {
   id: string
+  pairId: string
+  recordingId: string
+  specialty: string
+  topic: string
   participants: Array<{ id: string; name: string; email?: string }>
+  defaultCreditedTo?: Array<{ id: string; name: string; email?: string }>
   durationSec: number
   sizeBytes: number
   fileMetadata?: { originalName: string; format: 'webm' | 'mp3'; contentType: string; sizeBytes: number }
@@ -31,6 +39,8 @@ export interface Recording {
   earningCents: number
   earningUsd?: number
   reviewStatus: RecordingReviewStatus
+  formUploadStatus: 'pending' | 'uploaded'
+  formUploadedAt?: string
   url: string
   createdAt: string
   partner?: string
@@ -45,7 +55,7 @@ export interface WalletTransaction {
   id: string; type: TransactionType; amountCents: number; recordingId: string; createdAt: string
 }
 export interface WalletData {
-  balance: { pendingCents: number; availableCents: number; withdrawalCents?: number }
+  balance: { pendingCents: number; availableCents: number; withdrawalCents?: number; defaultCents?: number }
   page: number; limit: number; total: number; transactions: WalletTransaction[]
 }
 export interface Withdrawal {

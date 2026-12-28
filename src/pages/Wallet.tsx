@@ -6,7 +6,7 @@ import ErrorMessage from '../components/ErrorMessage'
 import Spinner from '../components/Spinner'
 import { formatCents } from '../utils/money'
 
-const transactionLabels = { earning_pending: 'Earned · under review', earning_released: 'Released to available', earning_reversed: 'Reversed' } as const
+const transactionLabels = { earning_pending: 'Earned · under review', earning_released: 'Released to available', earning_reversed: 'Reversed', pair_default: 'Pair default credit · not withdrawable' } as const
 const withdrawalLabels = { pending_review: 'Pending review', approved: 'Approved · awaiting payout', rejected: 'Rejected', paid: 'Paid' } as const
 const dateTime = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 
@@ -31,11 +31,12 @@ export default function Wallet() {
       <article className="surface"><span>Under review</span><strong>{formatCents(wallet.balance.pendingCents)}</strong></article>
       <article className="surface"><span>Available</span><strong>{formatCents(wallet.balance.availableCents)}</strong></article>
       <article className="surface"><span>Withdrawal reserved</span><strong>{formatCents(wallet.balance.withdrawalCents ?? 0)}</strong></article>
+      <article className="surface wallet-default-credit"><span>Pair default credits · not withdrawable</span><strong>{formatCents(wallet.balance.defaultCents ?? 0)}</strong></article>
     </section>
     <div className="wallet-lower-grid">
       <section className="wallet-transactions earnings-panel"><h2>Earnings activity</h2>
         {wallet.transactions.length === 0 && <div className="surface empty-state">No earnings activity yet.</div>}
-        {wallet.transactions.map(transaction => <article className="surface transaction-row" key={transaction.id}><div><strong>{transactionLabels[transaction.type]}</strong><span>{dateTime(transaction.createdAt)}</span></div><b className={transaction.type === 'earning_reversed' ? 'money-negative' : 'money-positive'}>{transaction.type === 'earning_reversed' ? '−' : '+'}{formatCents(transaction.amountCents)}</b></article>)}
+        {wallet.transactions.map(transaction => <article className="surface transaction-row" key={transaction.id}><div><strong>{transactionLabels[transaction.type]}</strong><span>{dateTime(transaction.createdAt)}</span></div><b className={transaction.type === 'earning_reversed' ? 'money-negative' : transaction.type === 'pair_default' ? '' : 'money-positive'}>{transaction.type === 'earning_reversed' ? '−' : '+'}{formatCents(transaction.amountCents)}</b></article>)}
       </section>
       <aside className="wallet-withdrawal-column">
         <section className="surface withdrawal-form-card"><h2>Request withdrawal</h2><p className="muted">Funds are reserved while your request is reviewed.</p>

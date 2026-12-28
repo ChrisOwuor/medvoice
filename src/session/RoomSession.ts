@@ -12,17 +12,18 @@ export interface RoomSessionSnapshot {
   localStream: MediaStream | null
   remoteStream: MediaStream | null
   onlineUserIds: string[]
-  remainingSeconds: number
+  elapsedSeconds: number
   uploadProgress: number | null
   uploadError: string
+  canRetryUpload: boolean
   receipt: UploadReceipt | null
   realtimeError: string
 }
 
 const initialSnapshot: RoomSessionSnapshot = {
   microphone: 'off', microphoneError: '', connection: 'new', localStream: null,
-  remoteStream: null, onlineUserIds: [], remainingSeconds: 900,
-  uploadProgress: null, uploadError: '', receipt: null, realtimeError: '',
+  remoteStream: null, onlineUserIds: [], elapsedSeconds: 0,
+  uploadProgress: null, uploadError: '', canRetryUpload: false, receipt: null, realtimeError: '',
 }
 
 function fallbackIceServers(): RTCIceServer[] {
@@ -61,8 +62,17 @@ export class RoomSession {
   private active = false
   private offerSent = false
   private processingStarted = false
-  private recorder?: MediaRecorder
-  private chunks: Blob[] = []
+  private mp3Worker?: Worker
+  private mp3StartTask?: Promise<void>
+  private mp3FinishTask?: Promise<void>
+  private mp3Error?: Error
+  private finishMp3?: () => void
+  private failMp3?: (error: Error) => void
+  private encodedMp3Chunks: BlobPart[] = []
+  private audioProcessor?: ScriptProcessorNode
+  private encoderSource?: MediaStreamAudioSourceNode
+  private silentGain?: GainNode
+  private mp3CaptureRunning = false
   private retainedBlob?: Blob
   private uploadTask = false
   private retrying = false
@@ -155,7 +165,14 @@ export class RoomSession {
     this.peer = undefined
     if (this.countdownTimer) clearInterval(this.countdownTimer)
     this.countdownTimer = undefined
-    this.recorder?.stop()
+    this.mp3Worker?.terminate()
+    this.mp3Worker = undefined
+    this.audioProcessor?.disconnect()
+    this.encoderSource?.disconnect()
+    this.silentGain?.disconnect()
+    this.audioProcessor = undefined
+    this.encoderSource = undefined
+    this.silentGain = undefined
     this.snapshot.localStream?.getTracks().forEach((track) => track.stop())
     this.publish({ localStream: null, remoteStream: null, connection: 'closed' })
     void this.recordContext?.close().catch(() => undefined)
@@ -188,16 +205,18 @@ export class RoomSession {
   readonly retryUpload = async () => {
     if (!this.retainedBlob || this.retrying || this.uploadTask) return
     this.retrying = true
-    this.publish({ uploadError: '', uploadProgress: 0 })
+    this.publish({ uploadError: '', uploadProgress: 0, canRetryUpload: true })
     try {
-      await retryRoomUpload(this.roomId)
-      this.retrying = false
-      await this.queryClient.invalidateQueries({ queryKey: ['room', this.roomId] })
+      if (this.room?.status === 'failed') {
+        await retryRoomUpload(this.roomId)
+        await this.queryClient.invalidateQueries({ queryKey: ['room', this.roomId] })
+      } else if (this.room?.status !== 'processing') {
+        throw new Error('The room is not ready to retry its recording upload.')
+      }
       await this.uploadBlob()
     } catch (error) {
-      this.retrying = false
       this.publish({ uploadError: error instanceof Error ? error.message : 'Could not retry the upload.' })
-    }
+    } finally { this.retrying = false }
   }
 
   private syncRoom(room: Room) {
@@ -205,9 +224,8 @@ export class RoomSession {
     const oldStatus = this.room?.status
     this.room = room
     this.clockOffsetMs = Date.parse(room.serverNow) - Date.now()
-    const maxSec = room.maxSec || 900
     this.publish({
-      remainingSeconds: room.startedAt ? Math.max(0, maxSec - Math.floor((Date.now() + this.clockOffsetMs - Date.parse(room.startedAt)) / 1000)) : maxSec,
+      elapsedSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(room.startedAt)) / 1000)) : 0,
       receipt: this.snapshot.receipt ?? (room.recording ? { recordingId: room.recording.id, earningCents: room.recording.earningCents, durationSec: 0, url: '' } : null),
     })
     if (room.status === 'recording') this.startCountdown()
@@ -231,10 +249,14 @@ export class RoomSession {
 
   private startCountdown() {
     if (this.countdownTimer || !this.room?.startedAt) return
-    this.countdownTimer = setInterval(() => {
+    const updateElapsed = () => {
       if (!this.room?.startedAt) return
-      const remainingSeconds = Math.max(0, (this.room.maxSec || 900) - Math.floor((Date.now() + this.clockOffsetMs - Date.parse(this.room.startedAt)) / 1000))
-      this.publish({ remainingSeconds })
+      const elapsedSeconds = Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(this.room.startedAt)) / 1000))
+      this.publish({ elapsedSeconds })
+    }
+    updateElapsed()
+    this.countdownTimer = setInterval(() => {
+      updateElapsed()
     }, 1000)
   }
 
@@ -340,40 +362,129 @@ export class RoomSession {
   }
 
   private async startRecorder() {
-    if (this.recorder?.state === 'recording' || this.processingStarted || !this.snapshot.localStream) return
-    try {
-      this.recordContext = new AudioContext()
-      await this.recordContext.resume()
-      this.destination = this.recordContext.createMediaStreamDestination()
-      await this.mixStream(this.snapshot.localStream)
-      if (this.snapshot.remoteStream) await this.mixStream(this.snapshot.remoteStream)
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm'
-      const recorder = new MediaRecorder(this.destination.stream, { mimeType })
-      this.recorder = recorder
-      this.chunks = []
-      recorder.ondataavailable = (event) => { if (event.data.size > 0) this.chunks.push(event.data) }
-      recorder.onstop = () => {
-        this.retainedBlob = new Blob(this.chunks, { type: recorder.mimeType || 'audio/webm' })
-        this.chunks = []
-        this.publish({ uploadProgress: 0 })
-        void this.recordContext?.close().catch(() => undefined)
-        this.recordContext = undefined
-        this.destination = undefined
-        this.mixedSources.clear()
-        if (this.room?.status === 'processing') void this.uploadBlob()
-      }
-      recorder.onerror = () => this.publish({ uploadError: 'The recording could not be captured.' })
-      recorder.start(3000)
-    } catch (error) {
-      this.publish({ uploadError: error instanceof Error ? error.message : 'Could not start audio recording.' })
+    if (this.mp3CaptureRunning || this.processingStarted || !this.snapshot.localStream) return
+    this.mp3CaptureRunning = true
+    this.mp3StartTask = this.startMp3Capture()
+    try { await this.mp3StartTask }
+    catch (error) {
+      this.mp3CaptureRunning = false
+      this.mp3Worker?.terminate()
+      this.mp3Worker = undefined
+      void this.recordContext?.close().catch(() => undefined)
+      this.recordContext = undefined
+      this.destination = undefined
+      this.mixedSources.clear()
+      this.publish({ uploadError: error instanceof Error ? error.message : 'Could not start MP3 recording.' })
     }
+  }
+
+  private async startMp3Capture() {
+    this.recordContext = new AudioContext({ sampleRate: 48000 })
+    await this.recordContext.resume()
+    this.destination = this.recordContext.createMediaStreamDestination()
+    await this.mixStream(this.snapshot.localStream!)
+    if (this.snapshot.remoteStream) await this.mixStream(this.snapshot.remoteStream)
+
+    const worker = new Worker(`${import.meta.env.BASE_URL}mp3Encoder.worker.js`, { name: 'medvoice-mp3-encoder' })
+    this.mp3Worker = worker
+    this.encodedMp3Chunks = []
+    this.mp3Error = undefined
+    await new Promise<void>((resolve, reject) => {
+      worker.onmessage = (event: MessageEvent<{ type: string; chunk?: ArrayBuffer; message?: string }>) => {
+        if (event.data.type === 'ready') { resolve(); return }
+        if (event.data.type === 'data' && event.data.chunk) {
+          this.encodedMp3Chunks.push(new Uint8Array(event.data.chunk))
+          return
+        }
+        if (event.data.type === 'done') { this.finishMp3?.(); return }
+        if (event.data.type === 'error') {
+          const error = new Error(event.data.message || 'MP3 encoding failed.')
+          this.mp3Error = error
+          this.publish({ uploadError: error.message })
+          this.failMp3?.(error)
+          reject(error)
+        }
+      }
+      worker.onerror = () => {
+        const error = new Error('The MP3 encoder worker stopped unexpectedly.')
+        this.mp3Error = error
+        this.publish({ uploadError: error.message })
+        this.failMp3?.(error)
+        reject(error)
+      }
+      worker.postMessage({ type: 'init', sampleRate: this.recordContext!.sampleRate })
+    })
+
+    const mixStream = this.destination.stream
+    const source = this.recordContext.createMediaStreamSource(mixStream)
+    const processor = this.recordContext.createScriptProcessor(4096, 1, 1)
+    const silentGain = this.recordContext.createGain()
+    silentGain.gain.value = 0
+    source.connect(processor)
+    processor.connect(silentGain)
+    silentGain.connect(this.recordContext.destination)
+    processor.onaudioprocess = (event) => {
+      const samples = new Float32Array(event.inputBuffer.getChannelData(0))
+      this.mp3Worker?.postMessage({ type: 'encode', samples: samples.buffer }, [samples.buffer])
+    }
+    this.encoderSource = source
+    this.audioProcessor = processor
+    this.silentGain = silentGain
   }
 
   private finishRecording() {
     if (this.processingStarted) return
     this.processingStarted = true
-    if (this.recorder?.state === 'recording') this.recorder.stop()
-    else if (this.retainedBlob) void this.uploadBlob()
+    void this.finishMp3Capture()
+  }
+
+  private async finishMp3Capture() {
+    try {
+      if (!this.mp3StartTask && !this.mp3Worker) {
+        if (this.retainedBlob) await this.uploadBlob()
+        return
+      }
+      await this.mp3StartTask
+      if (this.mp3Error) throw this.mp3Error
+      const worker = this.mp3Worker
+      if (!worker) throw new Error('MP3 encoder was not started for this recording.')
+      this.audioProcessor?.disconnect()
+      this.encoderSource?.disconnect()
+      this.silentGain?.disconnect()
+      this.audioProcessor = undefined
+      this.encoderSource = undefined
+      this.silentGain = undefined
+      this.mp3FinishTask = new Promise<void>((resolve, reject) => { this.finishMp3 = resolve; this.failMp3 = reject })
+      worker.postMessage({ type: 'finish' })
+      await this.mp3FinishTask
+      if (this.mp3Error) throw this.mp3Error
+      this.retainedBlob = new Blob(this.encodedMp3Chunks, { type: 'audio/mpeg' })
+      this.encodedMp3Chunks = []
+      this.mp3CaptureRunning = false
+      worker.terminate()
+      this.mp3Worker = undefined
+      void this.recordContext?.close().catch(() => undefined)
+      this.recordContext = undefined
+      this.destination = undefined
+      this.mixedSources.clear()
+      this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
+      if (this.room?.status === 'processing') await this.uploadBlob()
+    } catch (error) {
+      this.mp3CaptureRunning = false
+      this.mp3Worker?.terminate()
+      this.mp3Worker = undefined
+      this.audioProcessor?.disconnect()
+      this.encoderSource?.disconnect()
+      this.silentGain?.disconnect()
+      this.audioProcessor = undefined
+      this.encoderSource = undefined
+      this.silentGain = undefined
+      void this.recordContext?.close().catch(() => undefined)
+      this.recordContext = undefined
+      this.destination = undefined
+      this.mixedSources.clear()
+      this.publish({ uploadProgress: null, uploadError: error instanceof Error ? error.message : 'MP3 encoding failed.' })
+    }
   }
 
   private async uploadBlob() {
@@ -381,8 +492,8 @@ export class RoomSession {
     this.uploadTask = true
     this.publish({ uploadProgress: 0, uploadError: '' })
     try {
-      const receipt = await uploadRoomRecording(this.roomId, this.retainedBlob, (uploadProgress) => this.publish({ uploadProgress }))
-      this.publish({ receipt, uploadProgress: 100, uploadError: '' })
+      const receipt = await uploadRoomRecording(this.roomId, this.retainedBlob, (uploadProgress) => this.publish({ uploadProgress }), this.room?.recordingId)
+      this.publish({ receipt, uploadProgress: 100, uploadError: '', canRetryUpload: false })
       await Promise.all([
         this.queryClient.invalidateQueries({ queryKey: ['room', this.roomId] }),
         this.queryClient.invalidateQueries({ queryKey: ['me'] }),
