@@ -1,0 +1,129 @@
+.studio-room-page {
+  width: 100%;
+  max-width: 980px;
+  padding: clamp(16px, 3vw, 30px) clamp(12px, 3vw, 24px) 48px;
+}
+
+.studio-room-page .room-header {
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.studio-room-page .room-id {
+  max-width: 52%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.studio-room-page .room-state-card {
+  width: 100%;
+}
+
+.studio-room-page .room-live-card {
+  max-width: 820px;
+  align-items: stretch;
+  text-align: left;
+}
+
+.studio-room-page .room-live-card > .eyebrow,
+.studio-room-page .room-live-card > h2,
+.studio-room-page .room-live-card > .headphones-note,
+.studio-room-page .room-live-card > .room-connection,
+.studio-room-page .room-live-card > .room-wait-note {
+  align-self: center;
+  text-align: center;
+}
+
+.studio-room-page .room-share {
+  align-items: stretch;
+}
+
+.studio-room-page .room-share input {
+  width: 100%;
+  min-width: 0;
+}
+
+.studio-room-page .room-members {
+  width: 100%;
+  max-width: 680px;
+  align-self: center;
+}
+
+.studio-member-name {
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  min-width: 0;
+  gap: 8px;
+}
+
+.studio-member-name strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.studio-member-status {
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: .68rem;
+  font-weight: 700;
+}
+
+.studio-member-status::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b6c1ba;
+  content: '';
+}
+
+.studio-member-status.online {
+  color: #28734f;
+  background: #eaf6ee;
+}
+
+.studio-member-status.online::before {
+  background: #3c9a67;
+}
+
+.studio-member-status.pending {
+  color: #78837c;
+  background: #f0f3f1;
+}
+
+@media (max-width: 560px) {
+  .studio-room-page .room-header {
+    flex-direction: column;
+  }
+
+  .studio-room-page .room-id {
+    max-width: 100%;
+    text-align: left;
+  }
+
+  .studio-member-name {
+    grid-template-columns: 10px minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .studio-member-status {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+.studio-upload-progress { width: min(100%, 520px); height: 12px; }
+.studio-upload-progress > div { border-radius: inherit; background: #2f9b61; }
+
+
+.studio-earned-amount { margin: 0.75rem 0 1rem; color: #237a4b; font-size: 1.15rem; font-weight: 700; }
+
+
+.studio-limit-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: rgb(13 25 18 / 58%); }
+.studio-limit-dialog { width: min(100%, 520px); padding: clamp(20px, 4vw, 32px); box-shadow: 0 20px 60px rgb(0 0 0 / 22%); }
+.studio-limit-dialog h2 { margin-top: 0; }
+.studio-limit-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }

@@ -1,4 +1,5 @@
 import { createBrowserRouter, Navigate } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
 import GuestRoute from './components/GuestRoute'
 import ProtectedRoute from './components/ProtectedRoute'
 import Login from './pages/Login'
@@ -13,6 +14,8 @@ import AdminWithdrawals from './pages/AdminWithdrawals'
 import AdminPairs from './pages/AdminPairs'
 import UserRecordings from './pages/UserRecordings'
 import Wallet from './pages/Wallet'
+import Spinner from './components/Spinner'
+const Studio = lazy(() => import('./pages/Studio'))
 import AdminLayout from './components/AdminLayout'
 import UserLayout from './components/UserLayout'
 
@@ -28,6 +31,9 @@ export const router = createBrowserRouter([
       { path: '/recordings', element: <UserRecordings /> },
       { path: '/wallet', element: <Wallet /> },
       { path: '/room/:id', element: <Room /> },
+      { path: '/studio', element: <Suspense fallback={<Spinner label="Loading Studio…" />}><Studio /></Suspense> },
+      { path: '/studio/join', element: <Navigate to="/studio" replace /> },
+      { path: '/studio/:id', element: <Suspense fallback={<Spinner label="Loading Studio…" />}><Studio /></Suspense> },
     ] },
     { element: <AdminLayout />, children: [
       { path: '/admin', element: <Navigate to="/admin/users" replace /> },

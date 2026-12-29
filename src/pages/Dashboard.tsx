@@ -1,55 +1,14 @@
-import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { useMe } from '../hooks/useAuth'
-import { useCreateRoom, useJoinRoom } from '../hooks/useRooms'
-import { getRoomOptions } from '../api/rooms.api'
 import { useWallet } from '../hooks/useWallet'
 import ErrorMessage from '../components/ErrorMessage'
 import Spinner from '../components/Spinner'
 import { formatCents } from '../utils/money'
-
-function extractRoomId(value: string): string {
-  const trimmed = value.trim()
-  if (!trimmed) return ''
-  try {
-    const url = new URL(trimmed)
-    const parts = url.pathname.split('/').filter(Boolean)
-    return parts.at(-1) ?? ''
-  } catch {
-    return trimmed.replace(/^\/+|\/+$/g, '').split('/').at(-1) ?? ''
-  }
-}
+import DashboardActivity from './DashboardActivity'
 
 export default function Dashboard() {
   const { data: user, isPending } = useMe()
-  const create = useCreateRoom()
-  const options = useQuery({ queryKey: ['pairs', 'room-options'], queryFn: getRoomOptions })
-  const join = useJoinRoom()
   const wallet = useWallet(1)
-  const navigate = useNavigate()
-  const [roomInput, setRoomInput] = useState('')
-  const [roomError, setRoomError] = useState('')
-  const [selectedPair, setSelectedPair] = useState('')
-  const [specialty, setSpecialty] = useState('')
-  const [topic, setTopic] = useState('')
   if (isPending || !user) return <Spinner />
-  function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setRoomError('')
-    const pairId = selectedPair || options.data?.pairs[0]?.pairId || ''
-    if (!pairId) { setRoomError('Ask an admin to assign you to a pair before creating a room.'); return }
-    if (!options.data?.specialties.some(item => item.name === specialty)) { setRoomError('Choose a medical specialty from the available list.'); return }
-    if (!topic.trim()) { setRoomError('Enter the conversation topic for this recording.'); return }
-    create.mutate({ pairId, specialty, topic: topic.trim() }, { onSuccess: (room) => navigate(`/room/${room.id}`) })
-  }
-  function handleJoin(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const id = extractRoomId(roomInput)
-    if (!id) { setRoomError('Enter a room link or room ID.'); return }
-    setRoomError('')
-    join.mutate(id, { onSuccess: (room) => navigate(`/room/${room.id}`) })
-  }
   return <main className="page-shell">
     <section className="user-stats" aria-label="Your account summary">
       <article className="surface user-stat"><span>Under review</span><strong>{wallet.data ? formatCents(wallet.data.balance.pendingCents) : '—'}</strong></article>
@@ -57,6 +16,7 @@ export default function Dashboard() {
       <article className="surface user-stat"><span>Recordings submitted</span><strong>{user.submittedCount}</strong></article>
     </section>
     {wallet.error && <ErrorMessage message={wallet.error.message} />}
+    {/* Room create/join cards are preserved here for a later dashboard layout:
     <div className="dashboard-grid">
       <section className="surface action-card"><div className="card-icon mint">＋</div><span className="eyebrow">START A CONVERSATION</span><h2>Create a room</h2><p className="muted">Choose the project pair and recording details. Your partner can be any Medvoice user.</p>
         {options.isPending ? <Spinner label="Loading pair options…" /> : <form className="join-form room-create-form" onSubmit={handleCreate}>
@@ -75,5 +35,7 @@ export default function Dashboard() {
         {(roomError || join.error) && <ErrorMessage message={roomError || join.error?.message || 'Could not join room.'} />}
       </section>
     </div>
+    */}
+    <DashboardActivity />
   </main>
 }

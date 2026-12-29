@@ -1,8 +1,8 @@
 import { api } from './client'
 import type { RecordingPage, UploadReceipt } from './types'
 
-export async function getMyRecordings(page: number, status?: string): Promise<RecordingPage> {
-  const response = await api.get<RecordingPage>('/recordings/mine', { params: { page, limit: 20, status } })
+export async function getMyRecordings(page: number, status?: string, limit = 20): Promise<RecordingPage> {
+  const response = await api.get<RecordingPage>('/recordings/mine', { params: { page, limit, status } })
   return response.data
 }
 

@@ -19,7 +19,7 @@ export interface SpecialtyOption { id: string; name: string; examples: string[] 
 export interface RoomOptions { pairs: PairOption[]; specialties: SpecialtyOption[] }
 export interface RoomRecording { id: string; earningCents: number }
 export interface Room {
-  id: string; creatorId: string; pairId: string; recordingId?: string; specialty: string; topic: string; status: RoomStatus; startedAt?: string; endedAt?: string
+  id: string; creatorId: string; pairId: string; recordingId?: string; specialty: string; topic: string; rtcProvider?: 'webrtc' | 'agora'; status: RoomStatus; startedAt?: string; endedAt?: string
   serverNow: string; members: RoomMember[]; recording?: RoomRecording
 }
 export interface Recording {

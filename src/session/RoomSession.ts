@@ -107,6 +107,8 @@ export class RoomSession {
   private mixedSources = new Set<MediaStream>()
   private queuedCandidates: RTCIceCandidateInit[] = []
   private countdownTimer?: ReturnType<typeof setInterval>
+  private iceRecoveryTimer?: ReturnType<typeof setTimeout>
+  private iceRecoveryInProgress = false
   private remoteAudio?: HTMLAudioElement
   private clockOffsetMs = 0
   private deviceChangeHandler?: () => void
@@ -219,6 +221,9 @@ export class RoomSession {
     socket.on('connect', () => {
       socket.emit('room:join', { roomId: this.roomId })
       this.publish({ realtimeError: '' })
+      if (this.peer && this.snapshot.localStream) {
+        window.setTimeout(() => { void this.requestIceRestart() }, 300)
+      }
     })
     socket.on('connect_error', (error: Error) => this.publish({ realtimeError: error.message || 'Realtime connection unavailable.' }))
     socket.on('room:changed', (event: { roomId?: string }) => {
@@ -254,6 +259,8 @@ export class RoomSession {
     this.peer = undefined
     if (this.countdownTimer) clearInterval(this.countdownTimer)
     this.countdownTimer = undefined
+    if (this.iceRecoveryTimer) clearTimeout(this.iceRecoveryTimer)
+    this.iceRecoveryTimer = undefined
     this.mp3Worker?.terminate()
     this.mp3Worker = undefined
     this.audioProcessor?.disconnect()
@@ -383,23 +390,43 @@ export class RoomSession {
     peer.oniceconnectionstatechange = () => {
       const state = peer.iceConnectionState
       this.publish({ connection: state === 'completed' ? 'connected' : state, ...(state === 'connected' || state === 'completed' ? { realtimeError: '' } : {}) })
-      if (state === 'failed') void this.retryThroughTurn(peer)
+      if (state === 'connected' || state === 'completed') {
+        if (this.iceRecoveryTimer) clearTimeout(this.iceRecoveryTimer)
+        this.iceRecoveryTimer = undefined
+        this.iceRecoveryInProgress = false
+      } else if (state === 'disconnected' || state === 'failed') {
+        if (!this.iceRecoveryTimer) {
+          this.iceRecoveryTimer = window.setTimeout(() => {
+            this.iceRecoveryTimer = undefined
+            if (peer !== this.peer || (peer.iceConnectionState !== 'disconnected' && peer.iceConnectionState !== 'failed')) return
+            void this.retryThroughTurn(peer)
+          }, state === 'failed' ? 0 : 2500)
+        }
+      }
     }
     return peer
   }
 
   private async retryThroughTurn(peer: RTCPeerConnection) {
-    if (this.relayFallbackAttempted || peer !== this.peer || !hasTurnServer(this.iceServers)) return
-    this.relayFallbackAttempted = true
-    this.publish({ realtimeError: 'Direct connection failed. Retrying through the TURN relay…' })
+    if (this.iceRecoveryInProgress || peer !== this.peer) return
+    this.iceRecoveryInProgress = true
+    const canUseTurn = !this.relayFallbackAttempted && hasTurnServer(this.iceServers)
+    if (canUseTurn) this.relayFallbackAttempted = true
+    this.publish({ realtimeError: canUseTurn ? 'Audio connection dropped. Reconnecting through the TURN relay…' : 'Audio connection dropped. Trying to reconnect…' })
     try {
-      peer.setConfiguration({ ...peer.getConfiguration(), iceTransportPolicy: 'relay' })
+      if (canUseTurn) peer.setConfiguration({ ...peer.getConfiguration(), iceTransportPolicy: 'relay' })
       peer.restartIce()
-      if (this.room?.creatorId === this.currentUserId()) await this.tryCreateOffer(true)
-      else this.socket?.emit('signal', { roomId: this.roomId, data: { iceRestartRequest: true } })
+      await this.requestIceRestart()
     } catch {
-      this.publish({ realtimeError: 'TURN fallback could not be started. Check the TURN credentials and network access.' })
+      this.iceRecoveryInProgress = false
+      this.publish({ realtimeError: 'Audio reconnection could not be started. Check the microphone and network, then rejoin the room.' })
     }
+  }
+
+  private async requestIceRestart() {
+    if (!this.peer || !this.snapshot.localStream) return
+    if (this.room?.creatorId === this.currentUserId()) await this.tryCreateOffer(true)
+    else this.socket?.emit('signal', { roomId: this.roomId, data: { iceRestartRequest: true } })
   }
 
   private async tryCreateOffer(iceRestart = false) {

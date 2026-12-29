@@ -10,6 +10,7 @@ export default function UserLayout() {
       <div className="sidebar-label">YOUR WORKSPACE</div>
       <nav aria-label="Main navigation">
         <NavLink to="/dashboard">⌂ <span>Dashboard</span></NavLink>
+        <NavLink to="/studio">◉ <span>Studio (Agora)</span></NavLink>
         <NavLink to="/recordings">▤ <span>My recordings</span></NavLink>
         <NavLink to="/wallet">◇ <span>Wallet</span></NavLink>
       </nav>

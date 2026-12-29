@@ -9,7 +9,7 @@ export async function getRoomOptions(): Promise<RoomOptions> {
   return { pairs: pairs.data.pairs, specialties: specialties.data.specialties }
 }
 
-export async function createRoom(input: { pairId: string; specialty: string; topic: string }): Promise<{ id: string }> {
+export async function createRoom(input: { pairId: string; specialty: string; topic: string; rtcProvider?: 'webrtc' | 'agora' }): Promise<{ id: string }> {
   const response = await api.post<{ id: string }>('/rooms', input)
   return response.data
 }
