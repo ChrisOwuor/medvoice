@@ -5,6 +5,13 @@ import { uploadRoomRecording } from '../api/recordings.api'
 import { getRtcIceServers } from '../api/rtc.api'
 import type { Room, UploadReceipt } from '../api/types'
 
+export type RecordingFormat = 'webm' | 'mp3'
+export interface AudioDeviceOption { deviceId: string; label: string }
+
+const webmRecordingSupported = typeof MediaRecorder !== 'undefined' &&
+  typeof MediaRecorder.isTypeSupported === 'function' &&
+  ['audio/webm;codecs=opus', 'audio/webm'].some(type => MediaRecorder.isTypeSupported(type))
+
 export interface RoomSessionSnapshot {
   microphone: 'off' | 'requesting' | 'ready' | 'denied'
   microphoneError: string
@@ -18,12 +25,23 @@ export interface RoomSessionSnapshot {
   canRetryUpload: boolean
   receipt: UploadReceipt | null
   realtimeError: string
+  recordingFormat: RecordingFormat
+  audioInputs: AudioDeviceOption[]
+  audioOutputs: AudioDeviceOption[]
+  selectedAudioInputId: string
+  selectedAudioOutputId: string
+  audioOutputSelectionSupported: boolean
+  audioDeviceError: string
+  webmRecordingSupported: boolean
 }
 
 const initialSnapshot: RoomSessionSnapshot = {
   microphone: 'off', microphoneError: '', connection: 'new', localStream: null,
   remoteStream: null, onlineUserIds: [], elapsedSeconds: 0,
   uploadProgress: null, uploadError: '', canRetryUpload: false, receipt: null, realtimeError: '',
+  recordingFormat: webmRecordingSupported ? 'webm' : 'mp3', audioInputs: [], audioOutputs: [], selectedAudioInputId: '',
+  selectedAudioOutputId: '', audioOutputSelectionSupported: false, audioDeviceError: '',
+  webmRecordingSupported,
 }
 
 function fallbackIceServers(): RTCIceServer[] {
@@ -72,7 +90,15 @@ export class RoomSession {
   private audioProcessor?: ScriptProcessorNode
   private encoderSource?: MediaStreamAudioSourceNode
   private silentGain?: GainNode
-  private mp3CaptureRunning = false
+  private captureRunning = false
+  private captureFormat: RecordingFormat = 'webm'
+  private webmRecorder?: MediaRecorder
+  private webmStartTask?: Promise<void>
+  private webmFinishTask?: Promise<void>
+  private webmError?: Error
+  private finishWebm?: () => void
+  private failWebm?: (error: Error) => void
+  private encodedWebmChunks: BlobPart[] = []
   private retainedBlob?: Blob
   private uploadTask = false
   private retrying = false
@@ -83,6 +109,7 @@ export class RoomSession {
   private countdownTimer?: ReturnType<typeof setInterval>
   private remoteAudio?: HTMLAudioElement
   private clockOffsetMs = 0
+  private deviceChangeHandler?: () => void
 
   private readonly roomId: string
   private readonly queryClient: QueryClient
@@ -105,6 +132,63 @@ export class RoomSession {
       element.srcObject = this.snapshot.remoteStream
       void element.play().catch(() => undefined)
     }
+    if (element && this.snapshot.selectedAudioOutputId) {
+      const audio = element as HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> }
+      void audio.setSinkId?.(this.snapshot.selectedAudioOutputId).catch(() => undefined)
+    }
+  }
+
+  readonly setRecordingFormat = (recordingFormat: RecordingFormat) => {
+    if (this.room?.status === 'recording' || this.room?.status === 'processing') return
+    this.publish({ recordingFormat })
+  }
+
+  readonly refreshAudioDevices = async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const audioInputs = devices.filter(device => device.kind === 'audioinput').map((device, index) => ({ deviceId: device.deviceId, label: device.label || `Microphone ${index + 1}` }))
+      const audioOutputs = devices.filter(device => device.kind === 'audiooutput').map((device, index) => ({ deviceId: device.deviceId, label: device.label || `Speaker ${index + 1}` }))
+      const audio = document.createElement('audio') as HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> }
+      this.publish({ audioInputs, audioOutputs, audioOutputSelectionSupported: typeof audio.setSinkId === 'function' })
+    } catch {
+      this.publish({ audioDeviceError: 'Could not list available audio devices. The system default will still be used.' })
+    }
+  }
+
+  readonly selectAudioInput = async (deviceId: string) => {
+    if (!this.snapshot.localStream || this.room?.status === 'recording' || this.room?.status === 'processing') return
+    this.publish({ audioDeviceError: '' })
+    try {
+      const constraints: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: false, autoGainControl: false }
+      if (deviceId) constraints.deviceId = { exact: deviceId }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints })
+      const nextTrack = stream.getAudioTracks()[0]
+      if (!nextTrack) throw new Error('The selected microphone did not provide an audio track.')
+      const previousTracks = this.snapshot.localStream.getAudioTracks()
+      const sender = this.peer?.getSenders().find(item => item.track && previousTracks.includes(item.track))
+      if (sender) await sender.replaceTrack(nextTrack)
+      else if (this.peer) throw new Error('Could not switch the microphone on this call. Try reconnecting the room.')
+      previousTracks.forEach(track => track.stop())
+      this.publish({ localStream: stream, selectedAudioInputId: deviceId, audioDeviceError: '' })
+      void this.refreshAudioDevices()
+    } catch (error) {
+      this.publish({ audioDeviceError: error instanceof Error ? error.message : 'Could not switch microphones.' })
+    }
+  }
+
+  readonly selectAudioOutput = async (deviceId: string) => {
+    const audio = this.remoteAudio as (HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> }) | undefined
+    if (!audio?.setSinkId) {
+      this.publish({ audioDeviceError: 'This browser cannot select an audio output here. Choose your Bluetooth earbuds as the system output device.' })
+      return
+    }
+    try {
+      await audio.setSinkId(deviceId)
+      this.publish({ selectedAudioOutputId: deviceId, audioDeviceError: '' })
+    } catch (error) {
+      this.publish({ audioDeviceError: error instanceof Error ? error.message : 'Could not switch the audio output.' })
+    }
   }
 
   private publish(update: Partial<RoomSessionSnapshot>) {
@@ -116,6 +200,9 @@ export class RoomSession {
     if (this.active) return
     this.active = true
     this.iceServersTask = this.loadIceServers()
+    this.deviceChangeHandler = () => { void this.refreshAudioDevices() }
+    navigator.mediaDevices?.addEventListener?.('devicechange', this.deviceChangeHandler)
+    void this.refreshAudioDevices()
     this.cacheStop = this.queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || event.action.type !== 'success') return
       const key = event.query.queryKey as QueryKey
@@ -157,6 +244,8 @@ export class RoomSession {
   readonly disconnect = () => {
     if (!this.active) return
     this.active = false
+    if (this.deviceChangeHandler) navigator.mediaDevices?.removeEventListener?.('devicechange', this.deviceChangeHandler)
+    this.deviceChangeHandler = undefined
     this.cacheStop?.()
     this.cacheStop = undefined
     this.socket?.disconnect()
@@ -185,9 +274,12 @@ export class RoomSession {
     if (this.snapshot.microphone === 'ready' || this.snapshot.microphone === 'requesting') return
     this.publish({ microphone: 'requesting', microphoneError: '' })
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } })
+      const constraints: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: false, autoGainControl: false }
+      if (this.snapshot.selectedAudioInputId) constraints.deviceId = { exact: this.snapshot.selectedAudioInputId }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints })
       await this.iceServersTask
       this.publish({ microphone: 'ready', localStream: stream })
+      void this.refreshAudioDevices()
       const peer = this.ensurePeer()
       stream.getAudioTracks().forEach((track) => peer.addTrack(track, stream))
       await this.mixStream(stream)
@@ -362,20 +454,48 @@ export class RoomSession {
   }
 
   private async startRecorder() {
-    if (this.mp3CaptureRunning || this.processingStarted || !this.snapshot.localStream) return
-    this.mp3CaptureRunning = true
-    this.mp3StartTask = this.startMp3Capture()
-    try { await this.mp3StartTask }
+    if (this.captureRunning || this.processingStarted || !this.snapshot.localStream) return
+    this.captureRunning = true
+    this.captureFormat = this.snapshot.recordingFormat
+    const startTask = this.captureFormat === 'mp3'
+      ? (this.mp3StartTask = this.startMp3Capture())
+      : (this.webmStartTask = this.startWebmCapture())
+    try { await startTask }
     catch (error) {
-      this.mp3CaptureRunning = false
+      this.captureRunning = false
       this.mp3Worker?.terminate()
       this.mp3Worker = undefined
+      this.webmRecorder = undefined
       void this.recordContext?.close().catch(() => undefined)
       this.recordContext = undefined
       this.destination = undefined
       this.mixedSources.clear()
-      this.publish({ uploadError: error instanceof Error ? error.message : 'Could not start MP3 recording.' })
+      this.publish({ uploadError: error instanceof Error ? error.message : `Could not start ${this.captureFormat.toUpperCase()} recording.` })
     }
+  }
+
+  private async startWebmCapture() {
+    this.recordContext = new AudioContext({ sampleRate: 48000 })
+    await this.recordContext.resume()
+    this.destination = this.recordContext.createMediaStreamDestination()
+    await this.mixStream(this.snapshot.localStream!)
+    if (this.snapshot.remoteStream) await this.mixStream(this.snapshot.remoteStream)
+
+    const mimeType = ['audio/webm;codecs=opus', 'audio/webm'].find(type => MediaRecorder.isTypeSupported(type))
+    const recorder = new MediaRecorder(this.destination.stream, mimeType ? { mimeType } : undefined)
+    if (!recorder.mimeType.toLowerCase().startsWith('audio/webm')) throw new Error('This browser cannot record WebM audio. Choose MP3 for this conversation.')
+    this.webmRecorder = recorder
+    this.encodedWebmChunks = []
+    this.webmError = undefined
+    recorder.ondataavailable = event => { if (event.data.size) this.encodedWebmChunks.push(event.data) }
+    recorder.onerror = () => {
+      const error = new Error('The WebM recorder stopped unexpectedly.')
+      this.webmError = error
+      this.publish({ uploadError: error.message })
+      this.failWebm?.(error)
+    }
+    recorder.onstop = () => this.finishWebm?.()
+    recorder.start(1000)
   }
 
   private async startMp3Capture() {
@@ -435,7 +555,45 @@ export class RoomSession {
   private finishRecording() {
     if (this.processingStarted) return
     this.processingStarted = true
-    void this.finishMp3Capture()
+    if (this.captureFormat === 'mp3') void this.finishMp3Capture()
+    else void this.finishWebmCapture()
+  }
+
+  private async finishWebmCapture() {
+    try {
+      if (!this.webmStartTask && !this.webmRecorder) {
+        if (this.retainedBlob) await this.uploadBlob()
+        return
+      }
+      await this.webmStartTask
+      if (this.webmError) throw this.webmError
+      const recorder = this.webmRecorder
+      if (!recorder) throw new Error('WebM recording was not started.')
+      this.webmFinishTask = new Promise<void>((resolve, reject) => { this.finishWebm = resolve; this.failWebm = reject })
+      if (recorder.state !== 'inactive') recorder.stop()
+      else this.finishWebm?.()
+      await this.webmFinishTask
+      if (this.webmError) throw this.webmError
+      this.retainedBlob = new Blob(this.encodedWebmChunks, { type: recorder.mimeType || 'audio/webm' })
+      this.encodedWebmChunks = []
+      this.captureRunning = false
+      this.webmRecorder = undefined
+      void this.recordContext?.close().catch(() => undefined)
+      this.recordContext = undefined
+      this.destination = undefined
+      this.mixedSources.clear()
+      this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
+      if (this.room?.status === 'processing') await this.uploadBlob()
+    } catch (error) {
+      this.captureRunning = false
+      this.webmRecorder = undefined
+      this.encodedWebmChunks = []
+      void this.recordContext?.close().catch(() => undefined)
+      this.recordContext = undefined
+      this.destination = undefined
+      this.mixedSources.clear()
+      this.publish({ uploadProgress: null, uploadError: error instanceof Error ? error.message : 'WebM recording failed.' })
+    }
   }
 
   private async finishMp3Capture() {
@@ -460,7 +618,7 @@ export class RoomSession {
       if (this.mp3Error) throw this.mp3Error
       this.retainedBlob = new Blob(this.encodedMp3Chunks, { type: 'audio/mpeg' })
       this.encodedMp3Chunks = []
-      this.mp3CaptureRunning = false
+      this.captureRunning = false
       worker.terminate()
       this.mp3Worker = undefined
       void this.recordContext?.close().catch(() => undefined)
@@ -470,7 +628,7 @@ export class RoomSession {
       this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
       if (this.room?.status === 'processing') await this.uploadBlob()
     } catch (error) {
-      this.mp3CaptureRunning = false
+      this.captureRunning = false
       this.mp3Worker?.terminate()
       this.mp3Worker = undefined
       this.audioProcessor?.disconnect()

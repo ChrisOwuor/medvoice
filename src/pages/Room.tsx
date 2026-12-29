@@ -9,6 +9,7 @@ import ErrorMessage from '../components/ErrorMessage'
 import Spinner from '../components/Spinner'
 import Waveform from '../components/Waveform'
 import { formatCents, formatDuration } from '../utils/money'
+import './RoomAudioOptions.css'
 
 export default function RoomPage() {
   const { id = '' } = useParams()
@@ -78,8 +79,15 @@ export default function RoomPage() {
       <div className="room-connection"><span className={`connection-dot ${state.connection === 'connected' ? 'online' : ''}`} /> Connection: {state.connection}</div>
       {!localAudioEnabled && <button className="button button-secondary" onClick={() => void session.enableMicrophone()} disabled={state.microphone === 'requesting'}>{state.microphone === 'requesting' ? 'Requesting microphone…' : state.microphone === 'denied' ? 'Try microphone again' : 'Enable microphone'}</button>}
       {state.microphoneError && <ErrorMessage message={state.microphoneError} />}
+      {localAudioEnabled && <div className="room-audio-device-settings">
+        <label>Microphone / Bluetooth headset<select value={state.selectedAudioInputId} onChange={event => void session.selectAudioInput(event.target.value)}><option value="">System default microphone</option>{state.audioInputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}</select></label>
+        <label>Call audio output<select value={state.selectedAudioOutputId} onChange={event => void session.selectAudioOutput(event.target.value)} disabled={!state.audioOutputSelectionSupported}><option value="">System default output</option>{state.audioOutputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}</select></label>
+        {!state.audioOutputSelectionSupported && <small>Choose Bluetooth earbuds as the system output device in your browser or device settings.</small>}
+        {state.audioDeviceError && <ErrorMessage message={state.audioDeviceError} />}
+      </div>}
       {localAudioEnabled && !state.remoteStream && <p className="room-wait-note">Connecting to your conversation partner’s audio…</p>}
       {!room.members.find((member) => member.id === user?.id)?.confirmed && <><label className="room-consent"><input type="checkbox" checked={consentAccepted} onChange={event => setConsentAccepted(event.target.checked)} /><span>I confirm this is a fictional, consented recording and follows the project guidelines.</span></label><button className="button button-primary" onClick={() => void confirmAudio()} disabled={!consentAccepted || !localAudioEnabled || !state.remoteStream || confirm.isPending}>{confirm.isPending ? 'Confirming…' : 'Confirm consent and audio'}</button></>}
+      {room.status === 'audio_check' && isCreator && <fieldset className="room-recording-format"><legend>Recording format</legend><label className={!state.webmRecordingSupported ? 'format-unavailable' : ''}><input type="radio" name="recording-format" value="webm" checked={state.recordingFormat === 'webm'} disabled={!state.webmRecordingSupported} onChange={() => session.setRecordingFormat('webm')} /><span><strong>WebM</strong><small>{state.webmRecordingSupported ? 'Recommended · upload now, encode later' : 'Not supported by this browser'}</small></span></label><label><input type="radio" name="recording-format" value="mp3" checked={state.recordingFormat === 'mp3'} onChange={() => session.setRecordingFormat('mp3')} /><span><strong>MP3</strong><small>Encode in the browser while recording</small></span></label></fieldset>}
       {room.status === 'audio_check' && isCreator && <button className="button button-primary start-room-button" onClick={() => start.mutate(id, { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['room', id] }) })} disabled={start.isPending || !localAudioEnabled || !state.remoteStream}>{start.isPending ? 'Starting…' : 'START recording'}</button>}
       {room.status === 'audio_check' && !isCreator && <p className="room-wait-note">The host will start the recording when you’re both ready.</p>}
       {isCreator && <button className="button button-danger cancel-room-button" onClick={cancelCurrentRoom} disabled={cancel.isPending}>{cancel.isPending ? 'Cancelling…' : 'Cancel room'}</button>}
@@ -87,13 +95,13 @@ export default function RoomPage() {
 
     {room.status === 'recording' && <section className="surface room-state-card room-live-card">
       <span className="recording-badge"><i /> Recording</span><p className="room-recording-reference">{room.pairId} · {room.recordingId}</p><div className="recording-clock">{formatDuration(state.elapsedSeconds)}</div>
-      <p>Keep speaking naturally. Your recording is being encoded as MP3 while you talk.</p>
+      <p>{isCreator ? `Keep speaking naturally. Your recording is being captured as ${state.recordingFormat.toUpperCase()}.` : 'The host is recording the conversation.'}</p>
       {state.uploadError && <ErrorMessage message={state.uploadError} />}
       <div className="room-members recording-members">{room.members.map((member) => <article className="room-member" key={member.id}><div className="member-name"><span className={`presence-dot ${isOnline(member.id) ? 'online' : ''}`} /><strong>{member.name}</strong><small>{isOnline(member.id) ? 'Online' : 'Offline'}</small></div><Waveform stream={member.id === user?.id ? state.localStream : state.remoteStream} label={member.id === user?.id ? 'You' : 'Other person'} /></article>)}</div>
       {isCreator ? <button className="button button-danger end-room-button" onClick={() => end.mutate(id, { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['room', id] }) })} disabled={end.isPending}>{end.isPending ? 'Ending…' : 'END recording'}</button> : <p className="room-wait-note">The host controls the recording.</p>}
     </section>}
 
-    {room.status === 'processing' && <section className="surface room-state-card"><span className="room-state-icon">◌</span><h2>Saving your conversation…</h2>{isCreator ? <><p>Your MP3 is ready and is uploading securely.</p>{state.uploadProgress !== null && <div className="upload-progress"><div style={{ width: `${state.uploadProgress}%` }} /><span>{state.uploadProgress}%</span></div>}{state.uploadError && <ErrorMessage message={state.uploadError} />}{state.uploadError && state.canRetryUpload && <button className="button button-primary" onClick={() => void session.retryUpload()}>Retry upload</button>}</> : <p>The host is saving the recording. You can stay here while it finishes.</p>}</section>}
+    {room.status === 'processing' && <section className="surface room-state-card"><span className="room-state-icon">◌</span><h2>Saving your conversation…</h2>{isCreator ? <><p>Your {state.recordingFormat.toUpperCase()} is ready and is uploading securely.</p>{state.uploadProgress !== null && <div className="upload-progress"><div style={{ width: `${state.uploadProgress}%` }} /><span>{state.uploadProgress}%</span></div>}{state.uploadError && <ErrorMessage message={state.uploadError} />}{state.uploadError && state.canRetryUpload && <button className="button button-primary" onClick={() => void session.retryUpload()}>Retry upload</button>}</> : <p>The host is saving the recording. You can stay here while it finishes.</p>}</section>}
 
     {room.status === 'submitted' && <section className="surface room-state-card"><span className="room-state-icon success">✓</span><h2>Saved!</h2><p>You earned <strong>{formatCents(earnedCents)}</strong> (under review).</p><Link className="button button-primary" to="/recordings">View my recordings</Link></section>}
 

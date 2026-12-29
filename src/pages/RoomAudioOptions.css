@@ -1,0 +1,15 @@
+.room-audio-device-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0 4px}
+.room-audio-device-settings label{display:grid;gap:6px;color:#526158;font-size:.75rem;font-weight:650}
+.room-audio-device-settings select{width:100%;min-width:0;padding:9px 10px;border:1px solid #dce5e0;border-radius:7px;background:#fff;color:#34483d;font:inherit;font-size:.78rem}
+.room-audio-device-settings select:disabled{background:#f4f6f5;color:#8a958f}
+.room-audio-device-settings>small,.room-audio-device-settings>.error-message{grid-column:1/-1}
+.room-audio-device-settings>small{color:#7b8981;font-size:.7rem}
+.room-recording-format{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0 12px;padding:0;border:0}
+.room-recording-format legend{grid-column:1/-1;margin-bottom:4px;color:#526158;font-size:.76rem;font-weight:700}
+.room-recording-format>label{display:flex;align-items:flex-start;gap:9px;padding:11px 12px;border:1px solid #dfe8e2;border-radius:9px;background:#fff;cursor:pointer}
+.room-recording-format>label:has(input:checked){border-color:#65a78c;background:#f2f8f4;box-shadow:0 0 0 1px #65a78c}
+.room-recording-format input{margin:3px 0 0;accent-color:#287657}
+.room-recording-format label span{display:grid;gap:3px}
+.room-recording-format label strong{color:#34483d;font-size:.78rem}
+.room-recording-format label small{color:#78867e;font-size:.68rem;line-height:1.35}
+@media(max-width:560px){.room-audio-device-settings,.room-recording-format{grid-template-columns:1fr}.room-recording-format legend{grid-column:auto}}
