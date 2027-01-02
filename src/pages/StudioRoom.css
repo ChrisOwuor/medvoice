@@ -19,6 +19,14 @@
   width: 100%;
 }
 
+.studio-room-page .room-recording-actions {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
 .studio-room-page .room-live-card {
   max-width: 820px;
   align-items: stretch;
