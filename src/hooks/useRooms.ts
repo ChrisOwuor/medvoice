@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { cancelRoom, confirmRoomAudio, createRoom, endRoom, joinRoom, startRoom } from '../api/rooms.api'
+import { cancelRecording, cancelRoom, confirmRoomAudio, createRoom, endRoom, joinRoom, startRoom } from '../api/rooms.api'
 
 export function useCreateRoom() {
   return useMutation({ mutationFn: createRoom })
@@ -19,6 +19,10 @@ export function useStartRoom() {
 
 export function useEndRoom() {
   return useMutation({ mutationFn: endRoom })
+}
+
+export function useCancelRecording() {
+  return useMutation({ mutationFn: cancelRecording })
 }
 
 export function useCancelRoom() {

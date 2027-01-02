@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRoom } from '../api/rooms.api'
 import { useMe } from '../hooks/useAuth'
-import { useCancelRoom, useConfirmRoomAudio, useEndRoom, useStartRoom } from '../hooks/useRooms'
+import { useCancelRecording, useCancelRoom, useConfirmRoomAudio, useEndRoom, useStartRoom } from '../hooks/useRooms'
 import { RoomSession } from '../session/RoomSession'
 import ErrorMessage from '../components/ErrorMessage'
 import Spinner from '../components/Spinner'
@@ -24,6 +24,7 @@ export default function RoomPage() {
   const confirm = useConfirmRoomAudio()
   const start = useStartRoom()
   const end = useEndRoom()
+  const cancelRecording = useCancelRecording()
   const cancel = useCancelRoom()
   const mountRef = useCallback<RefCallback<HTMLDivElement>>((node) => {
     if (!node) return
@@ -38,7 +39,7 @@ export default function RoomPage() {
   const isCreator = Boolean(user?.id && user.id === room.creatorId)
   const shareUrl = `${window.location.origin}/room/${room.id}`
   const isOnline = (memberId: string) => state.onlineUserIds.includes(memberId)
-  const actionError = confirm.error ?? start.error ?? end.error ?? cancel.error
+  const actionError = confirm.error ?? start.error ?? end.error ?? cancelRecording.error ?? cancel.error
 
   async function copyShareLink() {
     try { await navigator.clipboard.writeText(shareUrl); setCopied(true) }
@@ -54,6 +55,11 @@ export default function RoomPage() {
   function cancelCurrentRoom() {
     if (!window.confirm('Cancel and remove this room? Anyone who joined will be returned to the dashboard.')) return
     cancel.mutate(id, { onSuccess: () => navigate('/dashboard') })
+  }
+
+  function discardCurrentRecording() {
+    if (!window.confirm('Cancel this recording for both participants? The room will close and the recording will not be uploaded.')) return
+    cancelRecording.mutate(id, { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['room', id] }) })
   }
 
   const localAudioEnabled = state.microphone === 'ready'
@@ -102,10 +108,13 @@ export default function RoomPage() {
         <button className="button button-secondary" onClick={() => void session.togglePause()}>{state.paused ? 'Resume recording' : 'Pause recording'}</button>
         <button className="button button-secondary" onClick={() => void session.downloadLocalCopy()} disabled={!state.localCopyAvailable}>Download my copy</button>
         <button className="button button-danger end-room-button" onClick={() => end.mutate(id, { onSuccess: () => queryClient.invalidateQueries({ queryKey: ['room', id] }) })} disabled={end.isPending}>{end.isPending ? 'Ending…' : 'END recording'}</button>
+        <button className="button button-danger" onClick={discardCurrentRecording} disabled={cancelRecording.isPending}>{cancelRecording.isPending ? 'Cancelling…' : 'Cancel recording'}</button>
       </div>
     </section>}
 
-    {room.status === 'processing' && <section className="surface room-state-card"><span className="room-state-icon">◌</span><h2>Saving your conversation…</h2>{isCreator ? <><p>Your recording is ready to upload. If you recovered a copy from your partner, choose it here.</p><label className="button button-secondary">Choose partner’s recording<input type="file" accept="audio/webm,audio/mpeg,.webm,.mp3" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void session.uploadProvidedCopy(file) }} /></label>{state.uploadProgress !== null && <div className="upload-progress"><div style={{ width: `${state.uploadProgress}%` }} /><span>{state.uploadProgress}%</span></div>}{state.uploadError && <ErrorMessage message={state.uploadError} />}{state.uploadError && state.canRetryUpload && <button className="button button-primary" onClick={() => void session.retryUpload()}>Retry upload</button>}</> : <><p>The host is saving the recording. You can download your local copy.</p><button className="button button-secondary" onClick={() => void session.downloadLocalCopy()} disabled={!state.localCopyAvailable}>Download my copy</button></>}</section>}
+    {room.status === 'processing' && <section className="surface room-state-card"><span className="room-state-icon">◌</span><h2>Saving your conversation…</h2>{isCreator ? <><p>Your recording is ready to upload. If you recovered a copy from your partner, choose it here.</p><label className="button button-secondary">Choose partner’s recording<input type="file" accept="audio/webm,audio/mpeg,.webm,.mp3" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void session.uploadProvidedCopy(file) }} /></label>{state.uploadProgress !== null && <div className="upload-progress"><div style={{ width: `${state.uploadProgress}%` }} /><span>{state.uploadProgress}%</span></div>}{state.uploadError && <ErrorMessage message={state.uploadError} />}{state.uploadError && state.canRetryUpload && <button className="button button-primary" onClick={() => void session.retryUpload()}>Retry upload</button>}</> : <><p>The host is saving the recording. You can download your local copy.</p><button className="button button-secondary" onClick={() => void session.downloadLocalCopy()} disabled={!state.localCopyAvailable}>Download my copy</button></>}<button className="button button-danger" onClick={discardCurrentRecording} disabled={cancelRecording.isPending}>{cancelRecording.isPending ? 'Cancelling…' : 'Cancel recording'}</button></section>}
+
+    {room.status === 'cancelled' && <section className="surface room-state-card"><span className="room-state-icon failed">×</span><h2>Recording cancelled</h2><p>The room was closed. Nothing was uploaded.</p><Link className="button button-primary" to="/dashboard">Back to dashboard</Link></section>}
 
     {room.status === 'submitted' && <section className="surface room-state-card"><span className="room-state-icon success">✓</span><h2>Saved!</h2><p>You earned <strong>{formatCents(earnedCents)}</strong> (under review).</p><Link className="button button-primary" to="/recordings">View my recordings</Link></section>}
 

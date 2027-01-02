@@ -82,6 +82,7 @@ export class RoomSession {
   private active = false
   private offerSent = false
   private processingStarted = false
+  private discardRequested = false
   private mp3Worker?: Worker
   private mp3StartTask?: Promise<void>
   private mp3FinishTask?: Promise<void>
@@ -404,6 +405,7 @@ export class RoomSession {
     if (room.status === 'recording') void this.startRecorder()
     if (room.status === 'recording') this.applyPausedState(Boolean(room.paused))
     if (room.status === 'processing' && !this.processingStarted) this.finishRecording()
+    if (room.status === 'cancelled') this.discardRecording()
     if (room.status === 'submitted') {
       void Promise.all([
         this.queryClient.invalidateQueries({ queryKey: ['me'] }),
@@ -672,9 +674,36 @@ export class RoomSession {
     else void this.finishWebmCapture()
   }
 
+  private discardRecording() {
+    this.discardRequested = true
+    this.processingStarted = false
+    this.finishRecording()
+  }
+
+  private async clearSavedChunks() {
+    try {
+      const db = await this.openChunkDb()
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('chunks', 'readwrite')
+        const store = tx.objectStore('chunks')
+        const request = store.getAll()
+        request.onsuccess = () => {
+          for (const item of request.result as Array<{ key: string; roomId: string }>) if (item.roomId === this.roomId) store.delete(item.key)
+        }
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      })
+    } catch { /* The in-memory copy is still cleared below. */ }
+    this.encodedWebmChunks = []
+    this.encodedMp3Chunks = []
+    this.retainedBlob = undefined
+    this.publish({ localCopyAvailable: false })
+  }
+
   private async finishWebmCapture() {
     try {
       if (!this.webmStartTask && !this.webmRecorder) {
+        if (this.discardRequested) { await this.clearSavedChunks(); return }
         if (this.retainedBlob) await this.uploadBlob()
         return
       }
@@ -695,6 +724,7 @@ export class RoomSession {
       this.recordContext = undefined
       this.destination = undefined
       this.mixedSources.clear()
+      if (this.discardRequested) { await this.clearSavedChunks(); return }
       this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
       if (this.room?.status === 'processing' && this.room.creatorId === this.currentUserId()) await this.uploadBlob()
     } catch (error) {
@@ -712,6 +742,7 @@ export class RoomSession {
   private async finishMp3Capture() {
     try {
       if (!this.mp3StartTask && !this.mp3Worker) {
+        if (this.discardRequested) { await this.clearSavedChunks(); return }
         if (this.retainedBlob) await this.uploadBlob()
         return
       }
@@ -738,6 +769,7 @@ export class RoomSession {
       this.recordContext = undefined
       this.destination = undefined
       this.mixedSources.clear()
+      if (this.discardRequested) { await this.clearSavedChunks(); return }
       this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
       if (this.room?.status === 'processing' && this.room.creatorId === this.currentUserId()) await this.uploadBlob()
     } catch (error) {

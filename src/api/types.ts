@@ -1,5 +1,5 @@
 export type UserRole = 'user' | 'admin'
-export type RoomStatus = 'waiting' | 'joined' | 'audio_check' | 'recording' | 'processing' | 'submitted' | 'failed'
+export type RoomStatus = 'waiting' | 'joined' | 'audio_check' | 'recording' | 'processing' | 'submitted' | 'failed' | 'cancelled'
 export type RecordingReviewStatus = 'pending_review' | 'approved' | 'rejected'
 export type TransactionType = 'earning_pending' | 'earning_released' | 'earning_reversed' | 'pair_default'
 export type WithdrawalStatus = 'pending_review' | 'approved' | 'rejected' | 'paid'
