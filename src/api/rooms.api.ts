@@ -39,6 +39,10 @@ export async function endRoom(id: string): Promise<{ id: string; status: RoomSta
   return response.data
 }
 
+export async function setRoomPaused(id: string, paused: boolean): Promise<void> {
+  await api.post(`/rooms/${encodeURIComponent(id)}/pause`, { paused })
+}
+
 export async function retryRoomUpload(id: string): Promise<{ id: string; status: 'processing' }> {
   const response = await api.post<{ id: string; status: 'processing' }>(`/rooms/${encodeURIComponent(id)}/retry-upload`)
   return response.data

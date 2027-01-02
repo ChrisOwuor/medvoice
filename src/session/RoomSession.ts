@@ -1,6 +1,6 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import { io, type Socket } from 'socket.io-client'
-import { retryRoomUpload } from '../api/rooms.api'
+import { retryRoomUpload, setRoomPaused } from '../api/rooms.api'
 import { uploadRoomRecording } from '../api/recordings.api'
 import { getRtcIceServers } from '../api/rtc.api'
 import type { Room, UploadReceipt } from '../api/types'
@@ -20,6 +20,8 @@ export interface RoomSessionSnapshot {
   remoteStream: MediaStream | null
   onlineUserIds: string[]
   elapsedSeconds: number
+  paused: boolean
+  localCopyAvailable: boolean
   uploadProgress: number | null
   uploadError: string
   canRetryUpload: boolean
@@ -37,7 +39,7 @@ export interface RoomSessionSnapshot {
 
 const initialSnapshot: RoomSessionSnapshot = {
   microphone: 'off', microphoneError: '', connection: 'new', localStream: null,
-  remoteStream: null, onlineUserIds: [], elapsedSeconds: 0,
+  remoteStream: null, onlineUserIds: [], elapsedSeconds: 0, paused: false, localCopyAvailable: false,
   uploadProgress: null, uploadError: '', canRetryUpload: false, receipt: null, realtimeError: '',
   recordingFormat: webmRecordingSupported ? 'webm' : 'mp3', audioInputs: [], audioOutputs: [], selectedAudioInputId: '',
   selectedAudioOutputId: '', audioOutputSelectionSupported: false, audioDeviceError: '',
@@ -100,6 +102,7 @@ export class RoomSession {
   private failWebm?: (error: Error) => void
   private encodedWebmChunks: BlobPart[] = []
   private retainedBlob?: Blob
+  private chunkIndex = 0
   private uploadTask = false
   private retrying = false
   private recordContext?: AudioContext
@@ -112,6 +115,11 @@ export class RoomSession {
   private remoteAudio?: HTMLAudioElement
   private clockOffsetMs = 0
   private deviceChangeHandler?: () => void
+  private beforeUnloadHandler = (event: BeforeUnloadEvent) => {
+    if (!this.snapshot.localCopyAvailable || this.room?.status === 'submitted') return
+    event.preventDefault()
+    event.returnValue = ''
+  }
 
   private readonly roomId: string
   private readonly queryClient: QueryClient
@@ -201,6 +209,7 @@ export class RoomSession {
   readonly connect = () => {
     if (this.active) return
     this.active = true
+    window.addEventListener('beforeunload', this.beforeUnloadHandler)
     this.iceServersTask = this.loadIceServers()
     this.deviceChangeHandler = () => { void this.refreshAudioDevices() }
     navigator.mediaDevices?.addEventListener?.('devicechange', this.deviceChangeHandler)
@@ -215,6 +224,7 @@ export class RoomSession {
     })
     const existing = this.queryClient.getQueryData<Room>(['room', this.roomId])
     if (existing) this.syncRoom(existing)
+    void this.readSavedChunks().then(chunks => { if (chunks.length) this.publish({ localCopyAvailable: true }) }).catch(() => undefined)
     const socketUrl = (import.meta.env.VITE_API_URL || 'http://localhost:4000/api').replace(/\/api\/?$/, '')
     const socket = io(socketUrl, { withCredentials: true })
     this.socket = socket
@@ -249,6 +259,7 @@ export class RoomSession {
   readonly disconnect = () => {
     if (!this.active) return
     this.active = false
+    window.removeEventListener('beforeunload', this.beforeUnloadHandler)
     if (this.deviceChangeHandler) navigator.mediaDevices?.removeEventListener?.('devicechange', this.deviceChangeHandler)
     this.deviceChangeHandler = undefined
     this.cacheStop?.()
@@ -318,27 +329,99 @@ export class RoomSession {
     } finally { this.retrying = false }
   }
 
+  readonly togglePause = async () => {
+    if (!this.room || this.room.status !== 'recording') return
+    await setRoomPaused(this.roomId, !this.snapshot.paused)
+    await this.queryClient.invalidateQueries({ queryKey: ['room', this.roomId] })
+  }
+
+  readonly downloadLocalCopy = async () => {
+    const chunks = await this.readSavedChunks()
+    const inMemoryChunks = this.captureFormat === 'mp3' ? this.encodedMp3Chunks : this.encodedWebmChunks
+    const blob = this.retainedBlob ?? new Blob(chunks.length ? chunks : inMemoryChunks, { type: this.captureFormat === 'mp3' ? 'audio/mpeg' : 'audio/webm' })
+    if (!blob.size) return
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${this.room?.recordingId ?? this.roomId}-local.${this.captureFormat}`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  readonly uploadProvidedCopy = async (file: File) => {
+    if (this.room?.status !== 'processing' || this.room.creatorId !== this.currentUserId()) throw new Error('Only the host can upload a provided fallback copy.')
+    this.retainedBlob = file
+    await this.uploadBlob()
+  }
+
+  private async saveChunk(chunk: Blob) {
+    if (!chunk.size) return
+    this.publish({ localCopyAvailable: true })
+    const index = this.chunkIndex++
+    const db = await this.openChunkDb()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('chunks', 'readwrite')
+      tx.objectStore('chunks').put({ key: `${this.roomId}:${index}`, roomId: this.roomId, index, blob: chunk })
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    }).catch(() => undefined)
+  }
+
+  private async readSavedChunks(): Promise<Blob[]> {
+    if (this.retainedBlob) return [this.retainedBlob]
+    const db = await this.openChunkDb()
+    return new Promise((resolve) => {
+      const request = db.transaction('chunks').objectStore('chunks').getAll()
+      request.onsuccess = () => resolve((request.result as Array<{ roomId: string; index: number; blob: Blob }>)
+        .filter(item => item.roomId === this.roomId).sort((a, b) => a.index - b.index).map(item => item.blob))
+      request.onerror = () => resolve([])
+    })
+  }
+
+  private openChunkDb(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('medvoice-recording-fallback', 1)
+      request.onupgradeneeded = () => request.result.createObjectStore('chunks', { keyPath: 'key' })
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+  }
+
   private syncRoom(room: Room) {
     if (room === this.room) return
     const oldStatus = this.room?.status
     this.room = room
     this.clockOffsetMs = Date.parse(room.serverNow) - Date.now()
     this.publish({
-      elapsedSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(room.startedAt)) / 1000)) : 0,
+      elapsedSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(room.startedAt) - (room.totalPausedMs ?? 0)) / 1000)) : 0,
+      paused: Boolean(room.paused),
       receipt: this.snapshot.receipt ?? (room.recording ? { recordingId: room.recording.id, earningCents: room.recording.earningCents, durationSec: 0, url: '' } : null),
     })
     if (room.status === 'recording') this.startCountdown()
     else if (this.countdownTimer) { clearInterval(this.countdownTimer); this.countdownTimer = undefined }
     if (oldStatus === room.status) return
     void this.tryCreateOffer()
-    if (room.status === 'recording' && room.creatorId === this.currentUserId()) void this.startRecorder()
-    if (room.status === 'processing' && room.creatorId === this.currentUserId() && !this.retrying) this.finishRecording()
+    if (room.status === 'recording') void this.startRecorder()
+    if (room.status === 'recording') this.applyPausedState(Boolean(room.paused))
+    if (room.status === 'processing' && !this.processingStarted) this.finishRecording()
     if (room.status === 'submitted') {
       void Promise.all([
         this.queryClient.invalidateQueries({ queryKey: ['me'] }),
         this.queryClient.invalidateQueries({ queryKey: ['wallet'] }),
         this.queryClient.invalidateQueries({ queryKey: ['recordings', 'mine'] }),
       ])
+    }
+  }
+
+  private applyPausedState(paused: boolean) {
+    const recorder = this.webmRecorder
+    if (recorder && recorder.state !== 'inactive') {
+      if (paused && recorder.state === 'recording') recorder.pause()
+      else if (!paused && recorder.state === 'paused') recorder.resume()
+    }
+    if (this.captureFormat === 'mp3' && this.recordContext) {
+      if (paused && this.recordContext.state === 'running') void this.recordContext.suspend()
+      else if (!paused && this.recordContext.state === 'suspended') void this.recordContext.resume()
     }
   }
 
@@ -350,7 +433,8 @@ export class RoomSession {
     if (this.countdownTimer || !this.room?.startedAt) return
     const updateElapsed = () => {
       if (!this.room?.startedAt) return
-      const elapsedSeconds = Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(this.room.startedAt)) / 1000))
+      if (this.snapshot.paused) return
+      const elapsedSeconds = Math.max(0, Math.floor((Date.now() + this.clockOffsetMs - Date.parse(this.room.startedAt) - (this.room.totalPausedMs ?? 0)) / 1000))
       this.publish({ elapsedSeconds })
     }
     updateElapsed()
@@ -514,7 +598,7 @@ export class RoomSession {
     this.webmRecorder = recorder
     this.encodedWebmChunks = []
     this.webmError = undefined
-    recorder.ondataavailable = event => { if (event.data.size) this.encodedWebmChunks.push(event.data) }
+    recorder.ondataavailable = event => { if (event.data.size) { this.encodedWebmChunks.push(event.data); void this.saveChunk(event.data) } }
     recorder.onerror = () => {
       const error = new Error('The WebM recorder stopped unexpectedly.')
       this.webmError = error
@@ -523,6 +607,7 @@ export class RoomSession {
     }
     recorder.onstop = () => this.finishWebm?.()
     recorder.start(1000)
+    this.applyPausedState(Boolean(this.room?.paused))
   }
 
   private async startMp3Capture() {
@@ -541,6 +626,7 @@ export class RoomSession {
         if (event.data.type === 'ready') { resolve(); return }
         if (event.data.type === 'data' && event.data.chunk) {
           this.encodedMp3Chunks.push(new Uint8Array(event.data.chunk))
+          void this.saveChunk(new Blob([event.data.chunk], { type: 'audio/mpeg' }))
           return
         }
         if (event.data.type === 'done') { this.finishMp3?.(); return }
@@ -610,7 +696,7 @@ export class RoomSession {
       this.destination = undefined
       this.mixedSources.clear()
       this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
-      if (this.room?.status === 'processing') await this.uploadBlob()
+      if (this.room?.status === 'processing' && this.room.creatorId === this.currentUserId()) await this.uploadBlob()
     } catch (error) {
       this.captureRunning = false
       this.webmRecorder = undefined
@@ -653,7 +739,7 @@ export class RoomSession {
       this.destination = undefined
       this.mixedSources.clear()
       this.publish({ uploadProgress: 0, uploadError: '', canRetryUpload: true })
-      if (this.room?.status === 'processing') await this.uploadBlob()
+      if (this.room?.status === 'processing' && this.room.creatorId === this.currentUserId()) await this.uploadBlob()
     } catch (error) {
       this.captureRunning = false
       this.mp3Worker?.terminate()
